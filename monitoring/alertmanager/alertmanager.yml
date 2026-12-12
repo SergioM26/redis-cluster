@@ -1,0 +1,17 @@
+global:
+  smtp_smarthost: 'mailpit:1025'
+  smtp_from: 'alertmanager@laboratorio.local'
+  smtp_require_tls: false
+
+route:
+  receiver: correo-lab
+  group_by: [alertname, instance]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: correo-lab
+    email_configs:
+      - to: 'alerta@laboratorio.local'
+        send_resolved: true

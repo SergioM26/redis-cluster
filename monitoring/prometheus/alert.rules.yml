@@ -1,0 +1,64 @@
+groups:
+  # ---------- Alertas obligatorias + las específicas de Redis ----------
+  - name: redis
+    rules:
+      - alert: RedisCaido
+        expr: redis_up == 0 or up{job="redis"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Redis {{ $labels.instance }} (puerto {{ $labels.redis_port }}) no responde"
+
+      - alert: ReplicaAtrasada
+        # lag = segundos desde el último ACK de la réplica (visto desde el master)
+        expr: redis_connected_slave_lag_seconds > 10
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "Réplica {{ $labels.slave_ip }}:{{ $labels.slave_port }} atrasada {{ $value }}s respecto a {{ $labels.instance }}"
+
+      - alert: ConexionesExcesivas
+        expr: redis_connected_clients / redis_config_maxclients > 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} usa más del 80% de maxclients"
+
+      - alert: ConexionesMayor500
+        expr: redis_connected_clients > 500
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} tiene {{ $value }} clientes conectados (> 500)"
+
+      - alert: MemoriaRedisAlta
+        # solo aplica si la instancia tiene maxmemory > 0
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes > 0.8) and redis_memory_max_bytes > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} usa {{ $value | humanizePercentage }} de maxmemory"
+
+      - alert: ClusterDegradado
+        expr: redis_cluster_state == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "cluster_state != ok visto desde {{ $labels.instance }}"
+
+  # ---------- Sistema operativo (node_exporter) ----------
+  - name: nodos
+    rules:
+      - alert: CPUAlta
+        expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) > 85
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "CPU de {{ $labels.instance }} en {{ $value | printf \"%.0f\" }}% por 10 min"
+
+      - alert: DiscoCasiLleno
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15
+        for: 0m
+        labels: { severity: critical }
+        annotations:
+          summary: "Queda {{ $value | humanizePercentage }} libre en / de {{ $labels.instance }} (datos en /data1)"
