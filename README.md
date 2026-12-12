@@ -3,6 +3,9 @@
 3 VMs Debian, cada una con 2 instancias de Redis (puertos 7000 y 7001) = 6 nodos:
 3 masters + 3 réplicas. Cada réplica queda en una VM distinta a la de su master.
 
+Además trae las guías de las prácticas que se hicieron sobre este cluster: fallos, réplica y backup,
+migración y monitoreo. Ver [Prácticas](#prácticas-en-este-orden).
+
 | VM | IP | 7000 | 7001 |
 |---|---|---|---|
 | nodo1 | 192.168.56.11 | master | réplica del master de nodo3 |
@@ -16,16 +19,19 @@
 
 ## Iniciar
 
+Desde tu máquina, en la carpeta del repo:
+
 ```bash
 cp .env.example .env      # edita .env y cambia REDIS_PASS
-vagrant up
+vagrant up                # levanta nodo1, nodo2 y nodo3 (no nodo4)
 ```
 
 Al terminar, nodo3 (la última VM) crea el cluster solo. Si repites `vagrant provision`, no lo vuelve a crear.
 
 ## Comprobar que funciona
 
-Entra a una VM y exporta la clave para no escribirla en cada comando:
+Entra a una VM y exporta la clave para no escribirla en cada comando
+(`redis-cli` la toma de `REDISCLI_AUTH`):
 
 ```bash
 vagrant ssh nodo1
@@ -74,61 +80,34 @@ vagrant up nodo2
 ```
 Para devolver los roles originales, cuando `192.168.56.12:7000` ya esté sincronizado (`INFO replication` → `master_link_status:up`), ejecuta ahí mismo `redis-cli -p 7000 CLUSTER FAILOVER`.
 
-## nodo4: VM extra para migraciones
+## Prácticas (en este orden)
 
-El `Vagrantfile` define una cuarta VM, **nodo4** (192.168.56.14), que **no arranca con `vagrant up`**.
-Se levanta solo cuando hace falta (unos 4 GB de RAM libres para las 4 VMs):
+Cada práctica parte de donde terminó la anterior.
 
-```bash
-vagrant up nodo4
-```
+| # | Práctica | Guía | Cómo queda el cluster |
+|---|---|---|---|
+| 1 | Fallos y failover | [Probar un fallo](#probar-un-fallo) (arriba) | Igual, si regresas los roles al final |
+| 2 | Réplica, backup en caliente, PITR y migración | [`practicas/replica-backup-migracion.md`](practicas/replica-backup-migracion.md) | En **nodo2, nodo3 y nodo4**; nodo1 queda libre |
+| 3 | Monitoreo, alertas y auditoría | [`monitoring/README.md`](monitoring/README.md) | Igual; nodo1 pasa a ser la VM de monitoreo |
 
-Queda con Redis instalado en 7000 y 7001, en modo cluster, pero **fuera del cluster**
-(`cluster_known_nodes:1`). Se une a mano con `redis-cli --cluster add-node`.
+**nodo4** (192.168.56.14) es una cuarta VM que **no arranca con `vagrant up`**: solo se usa en la práctica 2,
+con `vagrant up nodo4`. Con 4 VMs necesitas unos 4 GB de RAM libres.
 
-## Scripts de prácticas (`scripts/`)
+## Estructura del repo
 
-Se copian a una VM (por ejemplo con `vagrant upload scripts scripts nodo2`) y se ejecutan con
-`export REDISCLI_AUTH='tu_password'`.
-
-| Script | Para qué |
+| Ruta | Qué es |
 |---|---|
-| `fase1.sh` | Compara cada master con su réplica: atraso de replicación (bytes) y número de llaves. En bucle: `while true; do ./fase1.sh; echo; sleep 1; done` |
-| `sonda.sh` | Escribe 10 veces/s en una llave (`sonda:{ped}` por defecto) y reporta cada error con su hora. Mide la inactividad real durante un failover o migración |
-| `backup_cluster.sh` | Respaldo en caliente de todos los masters con `redis-cli --rdb` en `/backup`, verificado con `redis-check-rdb`. Opcional: retención y copia remota con `rsync` |
+| `Vagrantfile` | Define nodo1-nodo3 (cluster) y nodo4 (opcional) |
+| `provision_node.sh` | Instala Redis y crea las instancias 7000 y 7001 de cada VM |
+| `create_cluster.sh` | Forma el cluster en anillo (lo corre nodo3 al final de `vagrant up`) |
+| `.env.example` | Plantilla de la clave de Redis; se copia a `.env` (que no se sube a git) |
+| `scripts/` | Scripts de la práctica 2: `fase1.sh` (atraso de réplica), `sonda.sh` (mide inactividad), `backup_cluster.sh` (respaldo verificado) |
+| `practicas/` | Guías paso a paso |
+| `monitoring/` | Prometheus, Grafana, Alertmanager y exporters (práctica 3) |
 
-## Migrar nodo1 a nodo4 sin inactividad
-
-Réplica + promoción: nodo4 entra como réplica, se sincroniza y toma los slots con un
-`CLUSTER FAILOVER` coordinado. Validado en laboratorio con 0 errores en la sonda.
-Comandos desde nodo2 (nodo1 se apaga al final):
-
-```bash
-export REDISCLI_AUTH='tu_password'
-ID_M1=$(redis-cli -h 192.168.56.11 -p 7000 CLUSTER MYID | tr -d '\r')   # master viejo
-ID_R1=$(redis-cli -h 192.168.56.11 -p 7001 CLUSTER MYID | tr -d '\r')   # réplica vieja
-ID_M3=$(redis-cli -h 192.168.56.13 -p 7000 CLUSTER MYID | tr -d '\r')   # master de nodo3
-echo "M1=$ID_M1 R1=$ID_R1 M3=$ID_M3"    # revisa que ninguno salga vacío
-
-# 1. nodo4:7000 como réplica del master de nodo1, y esperar la sincronización
-redis-cli --cluster add-node 192.168.56.14:7000 192.168.56.12:7000 --cluster-slave --cluster-master-id $ID_M1
-redis-cli -h 192.168.56.14 -p 7000 INFO replication | grep -E 'master_link_status|master_sync_in_progress'
-# repetir hasta ver master_link_status:up y master_sync_in_progress:0
-
-# 2. El corte: promover nodo4:7000 (sin pérdida, el master viejo coopera)
-redis-cli -h 192.168.56.14 -p 7000 CLUSTER FAILOVER
-
-# 3. nodo4:7001 como réplica de nodo3 (en lugar de 192.168.56.11:7001)
-redis-cli --cluster add-node 192.168.56.14:7001 192.168.56.12:7000 --cluster-slave --cluster-master-id $ID_M3
-
-# 4. Sacar a nodo1 del cluster
-redis-cli --cluster del-node 192.168.56.12:7000 $ID_M1
-redis-cli --cluster del-node 192.168.56.12:7000 $ID_R1
-redis-cli --cluster check 192.168.56.12:7000     # [OK] All 16384 slots covered
-```
-
-Después, desde tu máquina: `vagrant halt nodo1`. Para volver al cluster original de 3 VMs:
-`vagrant destroy -f && vagrant up` (borra los datos de las VMs).
+Dentro de las VMs, la carpeta del repo está en `/vagrant`, así que los scripts se ejecutan como
+`/vagrant/scripts/fase1.sh`. Si agregaste archivos con las VMs ya encendidas y no aparecen ahí,
+haz `vagrant reload <vm>` desde tu máquina.
 
 ## Comandos útiles
 

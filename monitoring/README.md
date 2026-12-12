@@ -1,33 +1,70 @@
-# Monitoreo y auditoría – Redis Cluster (equipo E)
+# Práctica 3: monitoreo, alertas y auditoría
 
-Topología actual: cluster en **nodo2 (.12), nodo3 (.13), nodo4 (.14)**, con 7000 = master y 7001 = réplica en anillo.
-**nodo1 (.11)** ya no está en el cluster y se usa como VM de monitoreo.
-Copiar esta carpeta al repo como `monitoring/` para que se vea en `/vagrant/monitoring` dentro de las VMs.
+Prometheus, Grafana y Alertmanager vigilan el cluster; las alertas llegan como correo a Mailpit
+(un servidor de correo falso con bandeja web), y la auditoría se arma con `MONITOR`, `ACL LOG`
+y el log de Redis.
 
-> Si nodo1 se queda corto con 1 GB, súbele la RAM a 2048 en el Vagrantfile y haz `vagrant reload nodo1`.
+| Fase | Qué se hace | Dónde se ve |
+|---|---|---|
+| 1. Monitoreo | Exporters en cada nodo + Prometheus y Grafana en nodo1 | Grafana `:3000` |
+| 2. Alertas | Se provoca cada alerta (servicio caído, réplica atrasada, memoria, disco, CPU…) | Prometheus `:9090/alerts` y Mailpit `:8025` |
+| 3. Auditoría | Logins, lecturas, cambios y accesos denegados sobre datos "sensibles" | Archivos `~/audit-*.txt` en nodo1 |
+
+## Requisitos
+
+- **Haber hecho la práctica 2** ([`practicas/replica-backup-migracion.md`](../practicas/replica-backup-migracion.md)):
+  el cluster debe estar en **nodo2 (.12), nodo3 (.13) y nodo4 (.14)**, con 7000 = master y 7001 = réplica en anillo.
+  **nodo1 (.11)** ya no es parte del cluster y aquí se usa como VM de monitoreo.
+- Docker corre en nodo1 con 4 contenedores; con 1 GB de RAM puede quedarse corto. Si pasa, sube nodo1 a
+  `vb.memory = 2048` en el `Vagrantfile` y haz `vagrant reload nodo1`.
+
+## Antes de empezar
+
+En cada terminal que abras dentro de una VM, exporta la clave una vez. Los comandos de esta guía
+usan las dos variables:
+
+```bash
+export REDIS_PASS='tu_password'          # la misma de tu .env
+export REDISCLI_AUTH="$REDIS_PASS"       # redis-cli la toma de aquí
+```
+
+Cada bloque dice dónde se ejecuta: **tu máquina** (fuera de las VMs, en la carpeta del repo) o
+**nodoN** (dentro de esa VM, con `vagrant ssh nodoN`). La carpeta del repo está en `/vagrant`
+dentro de las VMs.
 
 ---
 
 ## Fase 1 – Monitoreo
 
+**1. Exporters en los 3 nodos del cluster.** En **nodo2, nodo3 y nodo4** (uno por uno):
 ```bash
-# nodo2, nodo3 y nodo4
-sudo bash /vagrant/monitoring/install_exporters.sh     # imprime redis_up=1 por instancia
-
-# nodo1
-vagrant up nodo1
-sudo bash /vagrant/monitoring/setup_monitor.sh
+sudo bash /vagrant/monitoring/install_exporters.sh     # debe imprimir redis_up=1 por instancia
 ```
 
-1. Abre `http://192.168.56.11:9090/targets` y verifica que los 9 targets estén **UP** (6 redis y 3 node).
-2. En Grafana (`:3000`, admin/admin) ve a Dashboards → New → Import:
+**2. Stack de monitoreo en nodo1.** Tu máquina:
+```bash
+vagrant up nodo1
+vagrant ssh nodo1
+```
+nodo1:
+```bash
+sudo bash /vagrant/monitoring/setup_monitor.sh         # imprime las 4 URLs al terminar
+```
+
+**3. Verificar y armar los dashboards** (en el navegador de tu máquina):
+
+1. Abre `http://192.168.56.11:9090/targets`: los **10 targets** deben estar **UP**
+   (6 de redis, 3 de node y el propio Prometheus).
+2. En Grafana (`http://192.168.56.11:3000`, usuario y clave `admin`/`admin`) ve a
+   Dashboards → New → Import e importa:
    - **763**: Redis Dashboard for Prometheus Redis Exporter
    - **1860**: Node Exporter Full (CPU, RAM y disco por VM)
-3. Genera carga para que las gráficas se muevan:
+3. Genera carga para que las gráficas se muevan. En cualquier nodo del cluster:
    ```bash
    redis-benchmark -h 192.168.56.12 -p 7000 -a "$REDIS_PASS" --cluster -n 200000 -t set,get,incr,lpush -q
    ```
-4. Para la captura, elige 4 gráficas o más: comandos/s (equivale a TPS), clientes conectados, memoria usada, hits/misses del keyspace y CPU por nodo.
+4. Para la captura, elige 4 gráficas o más: comandos/s (equivale a TPS), clientes conectados,
+   memoria usada, hits/misses del keyspace y CPU por nodo.
 
 ---
 
@@ -88,19 +125,27 @@ done; done
 # datos "sensibles"; el hash tag {emp} los pone todos en el mismo slot y el mismo master
 redis-cli -c -h 192.168.56.12 -p 7000 HSET empleado:{emp}:1 nombre Alice salario 50000 email alice@corp.local
 #   → la salida dice "Redirected to slot [...] located at IP:PUERTO": ese es el master a auditar
+#     (si no aparece "Redirected", el master es el mismo 192.168.56.12:7000)
 redis-cli -c -h 192.168.56.12 -p 7000 HSET empleado:{emp}:2 nombre Bob salario 60000 email bob@corp.local
 redis-cli -c -h 192.168.56.12 -p 7000 HSET empleado:{emp}:3 nombre Charlie salario 70000 email charlie@corp.local
 ```
 
-**Captura** en nodo1, en dos terminales, con `M=IP` y `MP=PUERTO` del master del slot:
+**Captura.** Define el master que vas a auditar con la IP y el puerto que salieron en el
+"Redirected to slot" de arriba. Hazlo en cada terminal que uses de aquí en adelante:
 ```bash
-export REDISCLI_AUTH=...    # la clave del cluster
+M=192.168.56.XX; MP=7000      # cámbialo por lo que te salió
+```
+nodo1 (deja esta terminal grabando):
+```bash
 redis-cli -h $M -p $MP MONITOR | tee ~/audit-monitor.log
-# en la otra terminal, en el nodo del master:
+```
+En la VM del master (la que tiene la IP `$M`), otra terminal:
+```bash
 tail -f /logs/redis-$MP.log | grep -E 'Accepted|Background saving|failover'
 ```
 
-**Pruebas**, desde otra VM o desde el host para que se vea otra IP de origen:
+**Pruebas**, desde una VM distinta a la del master (por ejemplo nodo3, o nodo2 si el master está
+en nodo3), para que en la auditoría se vea otra IP de origen:
 ```bash
 # 1. login exitoso
 redis-cli -h $M -p $MP --user lector --pass lector123 PING
