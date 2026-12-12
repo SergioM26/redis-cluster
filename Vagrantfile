@@ -26,13 +26,20 @@ NODES = {
   "nodo1" => "192.168.56.11",
   "nodo2" => "192.168.56.12",
   "nodo3" => "192.168.56.13",
+  # nodo4: VM "nueva" para la práctica de migración. No forma parte del
+  # cluster inicial ni arranca con `vagrant up`; se levanta con `vagrant up nodo4`
+  # y se agrega al cluster a mano (redis-cli --cluster add-node).
+  "nodo4" => "192.168.56.14",
 }
+
+# VMs que no arrancan solas con `vagrant up`
+OPTIONAL = ["nodo4"]
 
 Vagrant.configure("2") do |config|
   config.vm.box = "debian/bookworm64"
 
   NODES.each do |name, ip|
-    config.vm.define name do |node|
+    config.vm.define name, autostart: !OPTIONAL.include?(name) do |node|
       node.vm.hostname = name
       node.vm.network "private_network", ip: ip
 
