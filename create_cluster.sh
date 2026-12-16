@@ -5,7 +5,7 @@
 #   nodo3: M(7000) + R(7001, réplica del master de nodo2)
 # Cada réplica queda en una VM distinta a la de su master.
 #
-# Corre en nodo3 (última VM). Requiere REDIS_PASS.
+# Se corre UNA vez, desde cualquier nodo, cuando las 6 instancias ya responden. Requiere REDIS_PASS.
 # Versión corta (reparto automático): sustituye los pasos 3 y 4 por
 #   redis-cli --cluster create $M1 $R1 $M2 $R2 $M3 $R3 --cluster-replicas 1 --cluster-yes
 
@@ -13,7 +13,7 @@ set -euo pipefail
 : "${REDIS_PASS:?Define REDIS_PASS}"
 export REDISCLI_AUTH="$REDIS_PASS"
 
-H1=192.168.56.11; H2=192.168.56.12; H3=192.168.56.13
+H1=129.80.142.192; H2=159.54.145.209; H3=159.54.137.191
 M1=$H1:7000; M2=$H2:7000; M3=$H3:7000      # masters
 R1=$H1:7001; R2=$H2:7001; R3=$H3:7001      # réplicas
 ALL="$M1 $M2 $M3 $R1 $R2 $R3"

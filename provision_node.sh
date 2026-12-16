@@ -1,28 +1,22 @@
 #!/usr/bin/env bash
-# Instala Redis y deja listas N instancias en modo cluster dentro de ESTA VM.
-# Lo ejecuta el Vagrantfile:  provision_node.sh <IP> <puerto> [puerto ...]
-# Requiere la variable REDIS_PASS.
-
 set -euo pipefail
 
 IP="$1"; shift
 PORTS=("$@")
 : "${REDIS_PASS:?Define REDIS_PASS}"
 
-SUBNET="192.168.56.0/24"
+CLUSTER_IPS=("129.80.142.192" "159.54.145.209" "159.54.137.191")
 CONF_DIR=/etc/redis/cluster
 DATA_BASE=/data1
 LOG_DIR=/logs
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y redis-server ufw
+apt-get install -y redis-server iptables-persistent
 
-# El servicio por defecto no se usa: cada instancia tiene su propia unit
 systemctl disable --now redis-server || true
 REDIS_BIN="$(command -v redis-server)"
 
-# Recomendado por Redis para BGSAVE / reescritura de AOF
 sysctl -w vm.overcommit_memory=1
 echo 'vm.overcommit_memory = 1' > /etc/sysctl.d/99-redis.conf
 
@@ -30,7 +24,7 @@ mkdir -p "$CONF_DIR" "$LOG_DIR"
 chown redis:redis "$CONF_DIR" "$LOG_DIR"
 
 for p in "${PORTS[@]}"; do
-  echo "==> Instancia $p"
+  echo "==> Instancia $p en $IP"
   mkdir -p "$DATA_BASE/$p"
   chown redis:redis "$DATA_BASE/$p"
 
@@ -61,8 +55,6 @@ CONF
   chown redis:redis "$CONF_DIR/redis-$p.conf"
   chmod 640 "$CONF_DIR/redis-$p.conf"
 
-  # Restart=no: para las pruebas de fallo, un kill -9 no debe revivir solo.
-  # Cámbialo a on-failure si quieres que systemd lo reinicie.
   cat > "/etc/systemd/system/redis-$p.service" <<UNIT
 [Unit]
 Description=Redis Cluster node $p
@@ -73,7 +65,8 @@ Type=notify
 User=redis
 Group=redis
 ExecStart=$REDIS_BIN $CONF_DIR/redis-$p.conf --supervised systemd
-Restart=no
+Restart=always
+RestartSec=1
 LimitNOFILE=65535
 ProtectSystem=off
 ProtectHome=off
@@ -83,13 +76,14 @@ WantedBy=multi-user.target
 UNIT
 done
 
-# Firewall: SSH (Vagrant) + puertos de Redis y de bus de cluster, solo desde la subred
-ufw allow 22/tcp
-for p in "${PORTS[@]}"; do
-  ufw allow from "$SUBNET" to any port "$p" proto tcp
-  ufw allow from "$SUBNET" to any port "$((p + 10000))" proto tcp
+# Reglas iptables para Ubuntu en OCI
+for remote_ip in "${CLUSTER_IPS[@]}"; do
+  for p in "${PORTS[@]}"; do
+    iptables -I INPUT 6 -s "$remote_ip/32" -m state --state NEW -p tcp --dport "$p" -j ACCEPT
+    iptables -I INPUT 6 -s "$remote_ip/32" -m state --state NEW -p tcp --dport "$((p + 10000))" -j ACCEPT
+  done
 done
-ufw --force enable
+netfilter-persistent save
 
 systemctl daemon-reload
 for p in "${PORTS[@]}"; do

@@ -1,126 +1,116 @@
-# Redis Cluster en 3 VMs (Vagrant)
+# Kit de despliegue Redis Cluster en OCI · Equipo E
 
-3 VMs Debian, cada una con 2 instancias de Redis (puertos 7000 y 7001) = 6 nodos:
-3 masters + 3 réplicas. Cada réplica queda en una VM distinta a la de su master.
+Kit de la Unidad 2 adaptado de Vagrant/Debian a 3 instancias Ubuntu en Oracle Cloud (OCI).
+Automatiza la instalación de cada nodo, la creación del cluster, los exporters, el stack de
+monitoreo y los respaldos. **La infraestructura de OCI y la red se preparan a mano** (ver
+[Lo que el kit no automatiza](#lo-que-el-kit-no-automatiza)).
 
-Además trae las guías de las prácticas que se hicieron sobre este cluster: fallos, réplica y backup,
-migración y monitoreo. Ver [Prácticas](#prácticas-en-este-orden).
+## Topología
 
-| VM | IP | 7000 | 7001 |
-|---|---|---|---|
-| nodo1 | 192.168.56.11 | master | réplica del master de nodo3 |
-| nodo2 | 192.168.56.12 | master | réplica del master de nodo1 |
-| nodo3 | 192.168.56.13 | master | réplica del master de nodo2 |
+| VM (hostname) | IP pública | Región | 7000 | 7001 |
+|---|---|---|---|---|
+| nodo1 (`nodo1`) | 129.80.142.192 | us-ashburn-1 | master, slots 0–5460 | réplica de nodo-cluster-2:7000 |
+| nodo-cluster-1 (`cluster-dba`) | 159.54.145.209 | mx-queretaro-1 | master, slots 5461–10922 | réplica de nodo1:7000 |
+| nodo-cluster-2 (`nodo-cluster-2`) | 159.54.137.191 | mx-queretaro-1 | master, slots 10923–16383 | réplica de nodo-cluster-1:7000 |
 
-## Requisitos
+Las 3 VMs son VM.Standard.E2.1.Micro (2 vCPU, 1 GB) con Ubuntu 26.04 y Redis 8.0.5. Están en dos
+cuentas de OCI, así que se comunican por **IP pública** (`cluster-announce-ip`). nodo1 además corre
+el monitoreo (Prometheus, Grafana, Alertmanager y Mailpit en Docker).
 
-- Vagrant y VirtualBox
-- ≈ 3 GB de RAM libres (1 GB por VM)
+## Contenido
 
-## Iniciar
+| Archivo | Qué hace | Dónde se corre |
+|---|---|---|
+| `.env.example` | Plantilla de claves (`REDIS_PASS`, `GRAFANA_ADMIN_PASSWORD`) e IP de monitoreo | se copia a `.env` en cada nodo |
+| `provision_node.sh` | Instala Redis, crea `redis-7000` y `redis-7001` (config, datos, logs, unit systemd con `Restart=always`) y abre los puertos del cluster en iptables para las 3 IPs | cada nodo |
+| `create_cluster.sh` | Forma el cluster en anillo (3 masters + 3 réplicas). Idempotente: si ya existe, no hace nada | un nodo, una vez |
+| `verify_node.sh` | Revisa servicios, puertos, rol, estado del cluster, que la VM no tenga 2 masters y los exporters. No cambia nada | cualquier nodo |
+| `scripts/backup_cluster.sh` | Respaldo en caliente: un `.rdb` por master en `/backup`, verificado con `redis-check-rdb` | cualquier nodo |
+| `scripts/sonda.sh` | Escribe 10 veces por segundo y reporta cada falla: mide la inactividad en un failover | un nodo que no se vaya a apagar |
+| `scripts/fase1.sh` | Compara offset y llaves de cada master con su réplica | cualquier nodo |
+| `monitoring/install_exporters.sh` | node_exporter (:9100) y un redis_exporter por instancia (:9121, :9122) | cada nodo |
+| `monitoring/setup_monitor.sh` + `docker-compose.yml` | Prometheus :9090, Alertmanager :9093, Grafana :3000, Mailpit :8025 | solo nodo1 |
+| `monitoring/prometheus/`, `alertmanager/`, `grafana/` | Objetivos, reglas de alerta (Redis caído, réplica atrasada, conexiones, memoria, cluster degradado, CPU, disco) y datasource | — |
 
-Desde tu máquina, en la carpeta del repo:
+## Levantar el cluster desde cero
 
+**1. En OCI (a mano, en la consola de cada cuenta).** Crear las 3 instancias Ubuntu y, en la
+security list de cada VCN, permitir TCP desde las IPs públicas de los otros dos nodos a
+`7000-7001` y `17000-17001`, y desde nodo1 a `9100, 9121, 9122`.
+
+**2. Copiar el kit a cada nodo** (desde tu máquina):
 ```bash
-cp .env.example .env      # edita .env y cambia REDIS_PASS
-vagrant up                # levanta nodo1, nodo2 y nodo3 (no nodo4)
+scp -i <llave> -r 04_kit_oci ubuntu@<ip_publica>:~/redis-cluster
+ssh -i <llave> ubuntu@<ip_publica>
+cd ~/redis-cluster && cp .env.example .env && nano .env      # poner las claves reales
 ```
 
-Al terminar, nodo3 (la última VM) crea el cluster solo. Si repites `vagrant provision`, no lo vuelve a crear.
-
-## Comprobar que funciona
-
-Entra a una VM y exporta la clave para no escribirla en cada comando
-(`redis-cli` la toma de `REDISCLI_AUTH`):
-
+**3. Provisionar cada nodo** (en los 3, con su propia IP pública):
 ```bash
-vagrant ssh nodo1
-export REDISCLI_AUTH='tu_password'
+set -a; source .env; set +a
+sudo -E bash provision_node.sh <ip_publica_de_este_nodo> 7000 7001
 ```
 
-**1. El cluster está sano**
+**4. Crear el cluster** (una sola vez, en cualquier nodo, con los 3 ya provisionados):
 ```bash
-redis-cli -p 7000 CLUSTER INFO | head -n 3
-```
-Debe decir `cluster_state:ok` y `cluster_slots_ok:16384`.
-
-**2. Hay 6 nodos, 3 masters y 3 réplicas**
-```bash
-redis-cli -p 7000 CLUSTER NODES
-```
-Cada réplica (`slave`) debe apuntar a un master que esté en **otra** VM.
-Revisión completa: `redis-cli --cluster check 192.168.56.11:7000` (debe terminar en `[OK] All 16384 slots covered`).
-
-**3. Se puede escribir y leer**
-```bash
-redis-cli -c -p 7000 SET hola mundo
-redis-cli -c -p 7000 GET hola
-```
-(`-c` sigue las redirecciones entre nodos.)
-
-## Probar un fallo
-
-**Caída de un proceso** (desde nodo1):
-```bash
-sudo systemctl stop redis-7000
-```
-Espera ≈ 10 s y mira desde otro nodo: `redis-cli -h 192.168.56.13 -p 7000 CLUSTER NODES`.
-Su réplica (192.168.56.12:7001) debe pasar a `master`. Para recuperar:
-```bash
-sudo systemctl start redis-7000     # vuelve como réplica
+set -a; source .env; set +a
+bash create_cluster.sh
 ```
 
-**Caída de una VM completa** (desde tu máquina, fuera de las VMs):
+**5. Exporters** (en los 3 nodos):
 ```bash
-vagrant halt nodo2
+set -a; source .env; set +a
+sudo -E bash monitoring/install_exporters.sh        # debe imprimir redis_up=1 por instancia
 ```
-Espera ≈ 15 s y consulta `CLUSTER NODES` desde nodo1: los nodos de nodo2 aparecen como `fail`, la réplica `192.168.56.13:7001` pasa a `master` y `CLUSTER INFO` sigue en `cluster_state:ok`. Para recuperar:
+
+**6. Monitoreo** (solo en nodo1):
 ```bash
-vagrant up nodo2
+set -a; source .env; set +a
+sudo -E bash monitoring/setup_monitor.sh
+# abrir Grafana/Prometheus solo para tu IP (y lo mismo en la security list):
+sudo iptables -I INPUT 6 -s <tu_ip>/32 -p tcp -m multiport --dports 3000,9090,9093,8025 -j ACCEPT
+sudo netfilter-persistent save
 ```
-Para devolver los roles originales, cuando `192.168.56.12:7000` ya esté sincronizado (`INFO replication` → `master_link_status:up`), ejecuta ahí mismo `redis-cli -p 7000 CLUSTER FAILOVER`.
+En Grafana importar los dashboards **763** (Redis) y **1860** (Node Exporter Full).
 
-## Prácticas (en este orden)
+## Verificar un nodo
 
-Cada práctica parte de donde terminó la anterior.
+```bash
+read -s REDISCLI_AUTH; export REDISCLI_AUTH        # la clave no queda en pantalla ni en el historial
+bash verify_node.sh                                 # termina en "Nodo OK"
+redis-cli --cluster check 127.0.0.1:7000            # [OK] All 16384 slots covered
+```
+En Prometheus (`:9090/targets`) deben estar UP los 10 objetivos: 6 de redis, 3 de node y el propio Prometheus.
 
-| # | Práctica | Guía | Cómo queda el cluster |
-|---|---|---|---|
-| 1 | Fallos y failover | [Probar un fallo](#probar-un-fallo) (arriba) | Igual, si regresas los roles al final |
-| 2 | Réplica, backup en caliente, PITR y migración | [`practicas/replica-backup-migracion.md`](practicas/replica-backup-migracion.md) | En **nodo2, nodo3 y nodo4**; nodo1 queda libre |
-| 3 | Monitoreo, alertas y auditoría | [`monitoring/README.md`](monitoring/README.md) | Igual; nodo1 pasa a ser la VM de monitoreo |
+## Operación
 
-**nodo4** (192.168.56.14) es una cuarta VM que **no arranca con `vagrant up`**: solo se usa en la práctica 2,
-con `vagrant up nodo4`. Con 4 VMs necesitas unos 4 GB de RAM libres.
-
-## Estructura del repo
-
-| Ruta | Qué es |
+| Tarea | Comando |
 |---|---|
-| `Vagrantfile` | Define nodo1-nodo3 (cluster) y nodo4 (opcional) |
-| `provision_node.sh` | Instala Redis y crea las instancias 7000 y 7001 de cada VM |
-| `create_cluster.sh` | Forma el cluster en anillo (lo corre nodo3 al final de `vagrant up`) |
-| `.env.example` | Plantilla de la clave de Redis; se copia a `.env` (que no se sube a git) |
-| `scripts/` | Scripts de la práctica 2: `fase1.sh` (atraso de réplica), `sonda.sh` (mide inactividad), `backup_cluster.sh` (respaldo verificado) |
-| `practicas/` | Guías paso a paso |
-| `monitoring/` | Prometheus, Grafana, Alertmanager y exporters (práctica 3) |
+| Simular caída de un master | `sudo systemctl stop redis-7000` (con `kill -9`, systemd lo reinicia antes del timeout y no hay failover) |
+| Medir la inactividad | `bash scripts/sonda.sh` en otra VM |
+| Reincorporar el nodo caído | `sudo systemctl start redis-7000` → vuelve como réplica |
+| Regresar los roles | `redis-cli -p 7000 CLUSTER FAILOVER` en el nodo que debe ser master, cuando `master_link_status:up` |
+| Respaldo en caliente | `sudo -E bash scripts/backup_cluster.sh` → `/backup/<fecha>-<ip>-<puerto>.rdb` |
+| Restaurar sin tocar el cluster | `redis-server --port 7099 --dir /tmp/redis-restore --dbfilename <respaldo>.rdb --daemonize yes` y consultar con `redis-cli -p 7099` |
 
-Dentro de las VMs, la carpeta del repo está en `/vagrant`, así que los scripts se ejecutan como
-`/vagrant/scripts/fase1.sh`. Si agregaste archivos con las VMs ya encendidas y no aparecen ahí,
-haz `vagrant reload <vm>` desde tu máquina.
+## Lo que el kit no automatiza
 
-## Comandos útiles
+- **Infraestructura de OCI:** crear las instancias, las VCN y las security lists de las dos cuentas.
+- **Firewall del monitoreo web:** abrir 3000/9090/9093/8025 a la IP de quien consulta (paso 6).
+- **Rebalanceo de masters:** si tras varios failovers una VM queda con 2 masters (`verify_node.sh` lo detecta), correr `CLUSTER FAILOVER` a mano.
+- **Reincorporación:** levantar un nodo caído es manual (`systemctl start`); el cluster le asigna solo el rol de réplica.
+- **Usuarios ACL de auditoría** (p. ej. `operador_jr`): se crean a mano y por instancia.
+- **Alertas y dashboards de Grafana:** las reglas sí vienen; importar los dashboards y simular las alertas es manual.
+- **Respaldos programados:** `backup_cluster.sh` se corre a mano; para programarlo hay un ejemplo de cron en su encabezado.
+- **Cambio de contraseña:** cambiar `REDIS_PASS` exige actualizar `requirepass`/`masterauth` en las 6 instancias y en los exporters.
 
-| Qué | Comando |
+## Cambios respecto al kit de la Unidad 2
+
+| Antes (Vagrant/Debian) | Ahora (OCI/Ubuntu) |
 |---|---|
-| Estado de las VMs | `vagrant status` |
-| Reaplicar provisión | `vagrant provision` |
-| Empezar de cero | `vagrant destroy -f && vagrant up` |
-| Logs de una instancia | `tail -f /logs/redis-7000.log` (dentro de la VM) |
-| Estado de un servicio | `systemctl status redis-7000` |
-
-## Si algo falla
-
-- **`Define REDIS_PASS`**: falta el archivo `.env` o la variable.
-- **El cluster no se creó**: `vagrant provision nodo3` repite solo ese paso. Revisa antes que las 6 instancias respondan (`redis-cli -h 192.168.56.12 -p 7001 PING`).
-- **`NOAUTH` o `WRONGPASS`**: la clave del `.env` no coincide con la que usaste al crear las VMs. Si la cambiaste después, haz `vagrant destroy -f && vagrant up`.
+| `Vagrantfile` levantaba las VMs y corría los scripts | Las instancias se crean en OCI y los scripts se corren por SSH |
+| IPs privadas 192.168.56.x | IPs públicas con `cluster-announce-ip` (dos cuentas, dos regiones) |
+| Firewall con UFW sobre la subred | iptables + `netfilter-persistent`, por IP de cada nodo, además de las security lists |
+| `Restart=no` | `Restart=always` (un crash se recupera solo; `systemctl stop` no) |
+| nodo1 salía del cluster para ser VM de monitoreo | nodo1 sigue en el cluster y además corre el monitoreo |
+| Grafana con `admin/admin` | Clave de Grafana desde `.env` |

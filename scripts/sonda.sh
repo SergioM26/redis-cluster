@@ -9,11 +9,11 @@
 #   LLAVE='sonda:{otra}' ./sonda.sh  # otra llave / otro shard
 #
 # Al terminar, comprueba que no se perdió nada:
-#   redis-cli -c -h 192.168.56.12 -p 7000 GET 'sonda:{ped}'   # debe ser igual a OK
+#   redis-cli -c -h 159.54.145.209 -p 7000 GET 'sonda:{ped}'   # debe ser igual a OK
 set -uo pipefail
 : "${REDISCLI_AUTH:?Exporta REDISCLI_AUTH con la clave de Redis}"
 
-ENTRADA="${ENTRADA:-192.168.56.12:7000}"   # nodo por el que entra el cliente (-c sigue MOVED/ASK)
+ENTRADA="${ENTRADA:-159.54.145.209:7000}"   # nodo por el que entra el cliente (-c sigue MOVED/ASK)
 LLAVE="${LLAVE:-sonda:{ped}}"
 
 ok=0; err=0

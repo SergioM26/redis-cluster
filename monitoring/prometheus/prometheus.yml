@@ -14,14 +14,14 @@ scrape_configs:
   # Un redis_exporter por instancia: 9121 -> redis 7000, 9122 -> redis 7001
   - job_name: redis
     static_configs:
-      - targets: ['192.168.56.12:9121', '192.168.56.13:9121', '192.168.56.14:9121']
+      - targets: ['159.54.145.209:9121', '159.54.137.191:9121', '129.80.142.192:9121']
         labels: { redis_port: '7000', cluster: 'redis-cluster-equipoE', env: 'laboratorio' }
-      - targets: ['192.168.56.12:9122', '192.168.56.13:9122', '192.168.56.14:9122']
+      - targets: ['159.54.145.209:9122', '159.54.137.191:9122', '129.80.142.192:9122']
         labels: { redis_port: '7001', cluster: 'redis-cluster-equipoE', env: 'laboratorio' }
 
   - job_name: node
     static_configs:
-      - targets: ['192.168.56.12:9100', '192.168.56.13:9100', '192.168.56.14:9100']
+      - targets: ['159.54.145.209:9100', '159.54.137.191:9100', '129.80.142.192:9100']
         labels: { cluster: 'redis-cluster-equipoE', env: 'laboratorio' }
 
   - job_name: prometheus
