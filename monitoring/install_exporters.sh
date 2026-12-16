@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# Corre en cada nodo del cluster (nodo2, nodo3, nodo4) como root:
-#   sudo bash /vagrant/monitoring/install_exporters.sh
-# Instala node_exporter (:9100) y un redis_exporter por instancia (7000 -> :9121, 7001 -> :9122).
+# Corre en CADA nodo del cluster (nodo1, nodo-cluster-1 y nodo-cluster-2) como root,
+# desde la carpeta del kit:
+#   set -a; source .env; set +a
+#   sudo -E bash monitoring/install_exporters.sh
+# Instala node_exporter (:9100) y un redis_exporter por instancia (7000 -> :9121, 7001 -> :9122)
+# y abre esos puertos en iptables solo para la IP de la VM de monitoreo (MONITOR_IP).
 set -euo pipefail
 
 PORTS="${PORTS:-7000 7001}"
-SUBNET="192.168.56.0/24"
+MONITOR_IP="${MONITOR_IP:-129.80.142.192}"        # nodo1 corre Prometheus
 EXPORTER_VERSION="${EXPORTER_VERSION:-v1.62.0}"   # solo se usa si apt no tiene el paquete
 
-if [[ -z "${REDIS_PASS:-}" && -f /vagrant/.env ]]; then set -a; source /vagrant/.env; set +a; fi
-: "${REDIS_PASS:?Define REDIS_PASS o ten /vagrant/.env}"
+KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -z "${REDIS_PASS:-}" && -f "$KIT_DIR/.env" ]]; then set -a; source "$KIT_DIR/.env"; set +a; fi
+: "${REDIS_PASS:?Define REDIS_PASS en .env}"
 
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq prometheus-node-exporter
 
-# redis_exporter: paquete de Debian; si no existe, binario oficial de GitHub
+# redis_exporter: paquete de la distro; si no existe, binario oficial de GitHub
 if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq prometheus-redis-exporter; then
   BIN=/usr/bin/prometheus-redis-exporter
   systemctl disable --now prometheus-redis-exporter 2>/dev/null || true   # el del paquete apunta a 6379
@@ -47,9 +51,13 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
-  ufw allow from "$SUBNET" to any port "$web" proto tcp >/dev/null
+  # OCI: el puerto también debe estar abierto en la security list
+  iptables -C INPUT -s "$MONITOR_IP/32" -p tcp --dport "$web" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT 6 -s "$MONITOR_IP/32" -p tcp --dport "$web" -j ACCEPT
 done
-ufw allow from "$SUBNET" to any port 9100 proto tcp >/dev/null
+iptables -C INPUT -s "$MONITOR_IP/32" -p tcp --dport 9100 -j ACCEPT 2>/dev/null \
+  || iptables -I INPUT 6 -s "$MONITOR_IP/32" -p tcp --dport 9100 -j ACCEPT
+netfilter-persistent save
 
 systemctl daemon-reload
 for p in $PORTS; do systemctl enable --now "redis-exporter-$p"; done

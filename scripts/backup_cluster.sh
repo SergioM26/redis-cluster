@@ -7,7 +7,7 @@
 #   export REDISCLI_AUTH='tu_password'
 #   ./backup_cluster.sh
 # Variables opcionales:
-#   SEED=192.168.56.12:7000   nodo para consultar la topología
+#   SEED=159.54.145.209:7000   nodo para consultar la topología
 #   DEST=/backup              carpeta local de respaldos
 #   RETENCION_DIAS=7          borra RDB más viejos que esto
 #   REMOTO=usuario@host:/ruta copia los respaldos con rsync (vacío = no copia)
@@ -15,7 +15,7 @@
 set -euo pipefail
 : "${REDISCLI_AUTH:?Exporta REDISCLI_AUTH con la clave de Redis}"
 
-SEED="${SEED:-192.168.56.12:7000}"
+SEED="${SEED:-159.54.145.209:7000}"
 DEST="${DEST:-/backup}"
 RETENCION_DIAS="${RETENCION_DIAS:-7}"
 REMOTO="${REMOTO:-}"
